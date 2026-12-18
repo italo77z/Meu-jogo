@@ -1533,7 +1533,7 @@
       const tm = LEAGUES_DB[lid].teams[Math.floor(Math.random() * LEAGUES_DB[lid].teams.length)];
       const r = LEAGUES_DB[lid].salaryRange || [400, 1500];
       if (!G.offers.some(o => o.teamId === tm.id)) {
-        G.offers.push({ leagueId: lid, teamId: tm.id, teamName: tm.name, tag: tm.tag, salary: Math.round(rnd(r[0], r[1])) });
+        G.offers.push(mkOffer(lid, tm));
         G.dms.push({ id: "of" + G.day, from: tm.name, text: "Temos uma proposta para você! Veja na aba Competitivo.", unread: true, day: G.day });
       }
     }
@@ -2395,7 +2395,7 @@
   function renewContract() { const c = G.contract, pr = P(); if (!c || !pr.expiring) return; if (!renewOk()) return showToast("O clube não quer renovar."); c.splitsLeft = 2; c.salary = Math.round(c.salary * 1.1); pr.expiring = false; dmPush(c.teamName, "✍️ Contrato renovado por 2 competições.", { t: "Renovação", b: `Você renovou com ${c.teamName} por 2 competições, com salário ${formatMoney(c.salary)}/mês.` }); refresh(); showToast("✍️ Contrato renovado!"); }
   function expireContract() {
     const pr = P(), c = G.contract; pr.expiring = false; G.contract = null; G.offers = []; const lid = pickOfferLeague(true);
-    if (lid) LEAGUES_DB[lid].teams.slice().sort(() => Math.random() - 0.5).slice(0, 3).forEach(t => G.offers.push({ leagueId: lid, teamId: t.id, teamName: t.name, tag: t.tag, salary: Math.round(rnd(LEAGUES_DB[lid].salaryRange[0], LEAGUES_DB[lid].salaryRange[1])), splitsLeft: rndInt(1, 3) }));
+    if (lid) LEAGUES_DB[lid].teams.slice().sort(() => Math.random() - 0.5).slice(0, 3).forEach(t => G.offers.push(mkOffer(lid, t)));
     dmPush("Agente", `Seu contrato com ${c ? c.teamName : "o time"} acabou. Veja as propostas (se houver) na aba Competitivo.`, null); showToast("📄 Seu contrato terminou."); refresh();
   }
   const _tE3 = tabEsports;
@@ -2601,6 +2601,138 @@
     for (let i = 0; i < 20; i++) { const before = G.contract ? G.contract.teamId : null; advanceWeek(); if (G.series) return; if ((G.contract ? G.contract.teamId : null) !== before) return; if (P().stage === "promo") return; }
   }
   const transferFee = o => Math.round(Math.pow(Math.max(0, o - 55), 2) * 9) * 10;
+
+  /* ============ CONTRATOS REALISTAS ============ */
+  const pctTxt = x => (x >= 0 ? "+" : "") + Math.round(x * 100) + "%";
+  function ensureTerms(c) { if (c.winBonus == null) { c.winBonus = Math.round(c.salary * 0.015); c.titleBonus = c.salary * 2; c.playoffBonus = Math.round(c.salary * 0.5); c.worldsBonus = c.salary * 6; c.buyout = c.salary * 6; } return c; }
+  function leverage() {
+    const p = G.player, pr = P(), st = pr.stats, t = G.contract ? myTeam() : null, ro = t ? t.roster.find(r => r.role === p.role) : null; let l = 0.2;
+    l += clamp((p.ovr - (ro ? ro.ovr : p.ovr)) / 20, -0.2, 0.25) + clamp(p.fans / 20000, 0, 0.2) + Math.min(0.2, pr.trophies.length * 0.08);
+    if (st.g > 3) l += clamp((st.w / st.g - 0.5) * 0.6, -0.15, 0.2); if (G.sub && G.sub.agent) l += 0.1; if (G.contract && !isStarter()) l -= 0.15;
+    return clamp(l, 0, 1);
+  }
+  const budgetPct = (lid, t) => { const b = LEAGUES_DB[lid].teams.map(x => x.budget || 0).sort((a, c) => a - c); return b.length > 1 ? b.indexOf(t.budget || 0) / (b.length - 1) : 0.5; };
+  function marketSalary(lid, t) {
+    const lg = LEAGUES_DB[lid], [lo, hi] = lg.salaryRange, ov = lg.teams.flatMap(x => x.roster.map(r => r.ovr)), mn = Math.min(...ov), mx = Math.max(...ov), p = G.player;
+    let sal = lo + (hi - lo) * Math.pow(clamp((p.ovr - mn) / Math.max(1, mx - mn), 0, 1), 1.3);
+    sal *= (1 + Math.min(0.35, p.fans / 60000)) * (0.85 + 0.3 * budgetPct(lid, t)) * (p.age <= 19 ? 0.9 : p.age >= 26 ? 1.05 : 1) * (G.sub && G.sub.agent ? 1.1 : 1);
+    return Math.max(lo * 0.9, Math.round(sal / 10) * 10);
+  }
+  function mkOffer(lid, t, opts) {
+    opts = opts || {}; const p = G.player, ro = t.roster.find(r => r.role === p.role), bench = !!ro && p.ovr < ro.ovr - 3;
+    let salary = Math.min(Math.round(LEAGUES_DB[lid].salaryRange[1] * 1.6), Math.round(marketSalary(lid, t) * (bench ? 0.6 : 1) * (opts.mult || 1) / 10) * 10);
+    return { id: "o" + Math.random().toString(36).slice(2, 7), leagueId: lid, teamId: t.id, teamName: t.name, tag: t.tag, salary, splitsLeft: rndInt(1, 3), signing: leverage() > 0.45 || p.fans > 2500 ? Math.round(salary * rnd(0.3, 1.2)) : 0, winBonus: Math.round(salary * 0.015), titleBonus: salary * 2, playoffBonus: Math.round(salary * 0.5), worldsBonus: salary * 6, buyout: salary * rndInt(4, 8), role: bench ? "Reserva" : "Titular", expAbs: absWeek() + 4, poach: !!opts.poach };
+  }
+  function termsHtml(o) { return `<div class="grid grid-cols-2 gap-x-3 gap-y-0.5 text-[10px] text-slate-300"><div>💰 Salário: <b class="text-emerald-300">${formatMoney(o.salary)}/mês</b></div><div>⏳ Duração: <b>${o.splitsLeft} competição(ões)</b></div><div>✍️ Luvas: <b>${o.signing ? formatMoney(o.signing) : "—"}</b></div><div>🎽 Papel: <b>${o.role || (isStarter() ? "Titular" : "Reserva")}</b></div><div>🏅 Vitória: <b>${formatMoney(o.winBonus)}</b></div><div>🏆 Título: <b>${formatMoney(o.titleBonus)}</b></div><div>🔥 Playoffs: <b>${formatMoney(o.playoffBonus)}</b></div><div>🌍 Mundial: <b>${formatMoney(o.worldsBonus)}</b></div><div class="col-span-2">🔒 Multa rescisória: <b>${formatMoney(o.buyout)}</b></div></div>`; }
+  const negoP = (ask) => clamp(0.8 - ask / 32 + (leverage() - 0.3) * 0.5, 0.08, 0.9);
+  function stripCard(h, marker) { const i = h.indexOf(marker); if (i < 0) return h; const a = h.lastIndexOf('<div class="p-', i), re = /<div class="p-(3\.5|5)/g; let e = h.length, m; re.lastIndex = i; if ((m = re.exec(h))) e = m.index; return h.slice(0, a) + h.slice(e); }
+  /* ---- propostas de Free Agent ---- */
+  function offersCardHtml() {
+    const abs = absWeek(); G.offers = G.offers.filter(o => !o.expAbs || o.expAbs > abs);
+    return card(`${title("Propostas (" + G.offers.length + ")")}` + (G.offers.length ? G.offers.map((o, i) => `<button type="button" onclick="openOfferModal(${i})" class="w-full flex items-center gap-2 p-2 rounded-xl border border-hex-border bg-hex-bg/70 text-left cursor-pointer">${renderTeamLogo(o.teamId, o.tag, "w-9 h-9")}<div class="flex-1 min-w-0"><div class="text-xs font-black text-white truncate">${esc(o.teamName)}</div><div class="text-[10px] text-slate-400">${esc(LEAGUES_DB[o.leagueId].name.split(" — ")[0])} • ${o.role || "Titular"} • ${formatMoney(o.salary)}/mês</div></div><span class="text-[10px] font-bold text-hex-gold">Ver ›</span></button>`).join("") : `<div class="text-[11px] text-slate-500">Nenhuma proposta no momento. Evolua na SoloQ e apareça!</div>`));
+  }
+  function openOfferModal(i) {
+    const o = G.offers[i]; if (!o) { closeModal(); return; } const asks = [[0.1, "+10% de salário"], [0.2, "+20% de salário"]];
+    openModal(`<div class="flex items-center gap-2.5">${renderTeamLogo(o.teamId, o.tag, "w-12 h-12")}<div class="flex-1"><div class="text-base font-black text-white">${esc(o.teamName)}</div><div class="text-[10px] text-slate-400">${esc(LEAGUES_DB[o.leagueId].name.split(" — ")[0])} • expira em ${Math.max(1, (o.expAbs || absWeek() + 1) - absWeek())} semana(s)</div></div></div><div class="mt-3">${termsHtml(o)}</div><div class="mt-3 space-y-2">${btn("✍️ Aceitar proposta", `closeModal();acceptOffer(${i})`, "bg-gradient-to-r from-hex-gold to-amber-500 text-slate-950")}<div class="grid grid-cols-2 gap-2">${asks.map(([a, l]) => btn(`💬 Pedir ${l} (${Math.round(negoP(a * 100) * 100)}%)`, `negotiateOffer(${i},${a})`)).join("")}</div>${btn("🎽 Pedir luvas maiores (" + Math.round(negoP(12) * 100) + "%)", `negotiateOffer(${i},'sign')`)}${btn("Recusar proposta", `G.offers.splice(${i},1);closeModal();refresh()`)}</div>`);
+  }
+  function negotiateOffer(i, a) {
+    const o = G.offers[i]; if (!o) return; const ask = a === "sign" ? 12 : a * 100, ok = Math.random() < negoP(ask);
+    if (ok) { if (a === "sign") o.signing = Math.round((o.signing || o.salary * 0.5) * 1.8); else { o.salary = Math.round(o.salary * (1 + a) / 10) * 10; o.winBonus = Math.round(o.salary * 0.015); o.titleBonus = o.salary * 2; o.playoffBonus = Math.round(o.salary * 0.5); o.worldsBonus = o.salary * 6; o.buyout = Math.round(o.buyout * (1 + a)); } showToast("🤝 O clube topou! Termos melhorados."); }
+    else if (Math.random() < 0.35) { G.offers.splice(i, 1); showToast("😬 O clube se irritou e retirou a proposta."); closeModal(); refresh(); return; } else showToast("O clube manteve a proposta original.");
+    openOfferModal(i);
+  }
+  /* ---- contrato atual, bônus, pedido de aumento ---- */
+  function payBonus(kind) { const c = G.contract; if (!c) return; ensureTerms(c); const amt = { win: c.winBonus, title: c.titleBonus, playoff: c.playoffBonus, worlds: c.worldsBonus }[kind], lb = { win: "vitória", title: "título", playoff: "classificação aos playoffs", worlds: "título mundial" }[kind]; if (!amt) return; G.player.money += amt; showToast("💵 Bônus de " + lb + ": +" + formatMoney(amt)); }
+  const _ose4 = onSeriesEnd;
+  onSeriesEnd = function (win, m, auto) { const c = G.contract, pr = P(), tb = pr.trophies.length, r = _ose4(win, m, auto); if (c && m && win && !auto && m.kind !== "promo") payBonus("win"); if (c && pr.trophies.length > tb) payBonus(String(pr.trophies[pr.trophies.length - 1]).includes("MUNDIAL") ? "worlds" : "title"); return r; };
+  const _sp2 = startPlayoffs; startPlayoffs = function () { _sp2(); if (P().stage === "po") payBonus("playoff"); };
+  function askRaise() {
+    const c = G.contract, pr = P(); if (!c) return; const key = G.year * 3 + (pr.comp || 0); if (c.askedKey === key) return showToast("Você já pediu aumento nesta competição.");
+    c.askedKey = key; const lev = leverage();
+    if (Math.random() < clamp(0.2 + lev * 0.7, 0.1, 0.85)) { const up = rnd(0.08, 0.15); c.salary = Math.round(c.salary * (1 + up) / 10) * 10; ensureTerms(c); c.winBonus = Math.round(c.salary * 0.015); dmPush(c.teamName, `💰 Aumento aprovado: ${pctTxt(up)} (${formatMoney(c.salary)}/mês).`, { t: "Aumento de salário", b: `A diretoria reconheceu seu desempenho e aprovou ${pctTxt(up)} de aumento. Novo salário: ${formatMoney(c.salary)}/mês.` }); showToast("💰 Aumento aprovado!"); }
+    else { pr.morale = clamp(pr.morale - 5, 0, 100); pr.coach = clamp(pr.coach - 3, 0, 100); showToast("😬 A diretoria negou o aumento. A relação ficou estremecida."); }
+    refresh();
+  }
+  /* ---- renovação ---- */
+  function renewalTerms() {
+    const c = G.contract, pr = P(), st = pr.stats, wr = st.g ? st.w / st.g : 0.5; let ch;
+    if (!isStarter()) ch = -0.2 + rnd(-0.03, 0.03); else if (wr >= 0.65 || pr.trophies.length) ch = rnd(0.15, 0.3); else if (wr >= 0.5) ch = rnd(0.0, 0.1); else if (wr >= 0.4) ch = -rnd(0.05, 0.1); else ch = -rnd(0.15, 0.25);
+    const salary = Math.min(Math.round(LEAGUES_DB[c.leagueId].salaryRange[1] * 1.6), Math.max(100, Math.round(c.salary * (1 + ch) / 10) * 10));
+    return { salary, ch, splitsLeft: 2, winBonus: Math.round(salary * 0.015), titleBonus: salary * 2, playoffBonus: Math.round(salary * 0.5), worldsBonus: salary * 6, buyout: salary * 6, signing: ch > 0.1 ? Math.round(salary * 0.5) : 0, role: isStarter() ? "Titular" : "Reserva" };
+  }
+  function openRenewalTalk() { const c = G.contract; if (!c || c.renewal) return; c.renewal = renewalTerms(); dmPush(c.teamName, "🗣️ O clube quer conversar sobre a renovação do seu contrato.", { t: "Conversa de renovação", b: `${c.teamName} apresentou uma proposta de renovação: salário ${formatMoney(c.renewal.salary)}/mês (${pctTxt(c.renewal.ch)}). Veja os detalhes na aba Competitivo.` }); showToast("🗣️ O clube quer renovar. Veja em Competitivo.", 5000, () => switchTab("esports")); }
+  function renewalOk() { const c = G.contract; return !!c && !!c.renewal; }
+  function renewContract() { const c = G.contract, pr = P(); if (!c) return; const r = c.renewal || (pr.expiring ? renewalTerms() : null); if (!r) return showToast("Não há proposta de renovação."); Object.assign(c, { salary: r.salary, splitsLeft: r.splitsLeft, winBonus: r.winBonus, titleBonus: r.titleBonus, playoffBonus: r.playoffBonus, worldsBonus: r.worldsBonus, buyout: r.buyout }); if (r.signing) G.player.money += r.signing; c.renewal = null; pr.expiring = false; dmPush(c.teamName, `✍️ Contrato renovado por ${r.splitsLeft} competições (${formatMoney(c.salary)}/mês).`, { t: "Renovação", b: `Você renovou com ${c.teamName}: ${formatMoney(c.salary)}/mês${r.signing ? ", luvas de " + formatMoney(r.signing) : ""}.` }); refresh(); showToast("✍️ Contrato renovado!"); }
+  function renewNegotiate(a) { const c = G.contract, r = c && c.renewal; if (!r) return; if (Math.random() < negoP(a * 100)) { r.salary = Math.round(r.salary * (1 + a) / 10) * 10; r.ch = r.salary / c.salary - 1; r.winBonus = Math.round(r.salary * 0.015); r.titleBonus = r.salary * 2; r.playoffBonus = Math.round(r.salary * 0.5); r.worldsBonus = r.salary * 6; r.buyout = r.salary * 6; showToast("🤝 O clube topou aumentar a proposta!"); } else if (Math.random() < 0.3) { c.renewal = null; c.renewalDenied = true; showToast("😬 O clube retirou a proposta de renovação."); } else showToast("O clube manteve a proposta."); refresh(); }
+  function renewDecline() { const c = G.contract; if (!c) return; c.renewal = null; c.renewalDenied = true; showToast("Você recusou a renovação. Seu contrato segue até o fim."); refresh(); }
+  /* ---- interesse de outros clubes ---- */
+  function genInterest() {
+    const c = G.contract, p = G.player, curTier = LEAGUES_DB[c.leagueId].tier, cfg = SERVERS[G.server || "BR"], home = NATS[p.nat] ? NATS[p.nat][3] : "BR", cands = [];
+    cfg.offers.forEach(([lid, min]) => { const lg = LEAGUES_DB[lid], need = min + (lg.region !== home ? (lid === "LCK" ? 6 : lid === "LPL" ? 4 : 3) : 0); if (p.ovr < need || lg.tier > curTier) return; lg.teams.forEach(t => { if (t.id === c.teamId) return; const ro = t.roster.find(r => r.role === p.role); if (ro && ro.ovr <= p.ovr + 2) cands.push({ lid, t }); }); });
+    if (!cands.length) return; const x = pickOne(cands), o = mkOffer(x.lid, x.t, { poach: true, mult: rnd(1.1, 1.4) }); o.role = "Titular"; o.expAbs = absWeek() + 3;
+    G.interest = G.interest || []; if (G.interest.some(y => y.teamId === o.teamId)) return; G.interest.push(o);
+    const id = dmPush(o.teamName, `🔎 ${o.teamName} quer contratar você (${formatMoney(o.salary)}/mês).`, { t: "Interesse de outro clube", b: `${o.teamName} (${LEAGUES_DB[o.leagueId].name.split(" — ")[0]}) fez uma proposta. Abra para ver os detalhes e decidir.`, act: "interest", oid: o.id });
+    showToast(`🔎 ${o.teamName} quer te contratar!`, 5500, () => dmOpen(id));
+  }
+  function openInterest(oid) {
+    const i = (G.interest || []).findIndex(o => o.id === oid), o = G.interest && G.interest[i]; if (!o) { showToast("Essa proposta expirou."); return; } const c = G.contract;
+    openModal(`<div class="flex items-center gap-2.5">${renderTeamLogo(o.teamId, o.tag, "w-12 h-12")}<div class="flex-1"><div class="text-base font-black text-white">${esc(o.teamName)}</div><div class="text-[10px] text-slate-400">${esc(LEAGUES_DB[o.leagueId].name.split(" — ")[0])} • expira em ${Math.max(1, o.expAbs - absWeek())} semana(s)</div></div></div><div class="text-[11px] text-slate-300 mt-2">Seu salário atual: <b>${formatMoney(c.salary)}/mês</b> (${pctTxt(o.salary / c.salary - 1)} nessa proposta). Sair antes do fim exige a multa do seu contrato (${formatMoney(ensureTerms(c).buyout)}), paga pelo novo clube.</div><div class="mt-2">${termsHtml(o)}</div><div class="mt-3 space-y-2">${btn("✍️ Aceitar e trocar de clube", `interestAccept('${o.id}')`, "bg-gradient-to-r from-hex-gold to-amber-500 text-slate-950")}${btn("💬 Usar a proposta para negociar com meu time", `interestMatch('${o.id}')`)}${btn("Recusar", `interestDecline('${o.id}')`)}</div>`);
+  }
+  function interestAccept(oid) { const i = G.interest.findIndex(o => o.id === oid), o = G.interest[i], old = G.contract; if (!o) return; G.interest.splice(i, 1); G.offers = [o]; P().expiring = false; closeModal(); acceptOffer(0); G.interest = []; if (old) dmPush(old.teamName, `🔒 ${o.teamName} pagou a multa rescisória de ${formatMoney(ensureTerms(old).buyout)}.`, null); }
+  function interestMatch(oid) {
+    const i = G.interest.findIndex(o => o.id === oid), o = G.interest[i], c = G.contract; if (!o) return; const need = o.salary / c.salary - 1;
+    if (Math.random() < clamp(0.35 + leverage() * 0.5 - need * 0.8, 0.1, 0.9)) { const up = Math.min(o.salary * 0.95, c.salary * 1.35); c.salary = Math.round(up / 10) * 10; c.splitsLeft = Math.max(c.splitsLeft, 2); c.renewal = null; P().expiring = false; G.interest.splice(i, 1); dmPush(c.teamName, `✍️ ${c.teamName} cobriu a proposta: ${formatMoney(c.salary)}/mês e contrato estendido.`, { t: "Clube cobriu a proposta", b: `Para te manter, ${c.teamName} aumentou seu salário para ${formatMoney(c.salary)}/mês e estendeu o contrato.` }); showToast("✍️ Seu clube cobriu a proposta!"); }
+    else showToast("O clube não consegue cobrir. Você pode aceitar a proposta ou ficar como está.");
+    closeModal(); refresh();
+  }
+  function interestDecline(oid) { const i = G.interest.findIndex(o => o.id === oid); if (i >= 0) G.interest.splice(i, 1); closeModal(); refresh(); }
+  const _dmo = dmOpen;
+  dmOpen = function (id) { const d = G.dms.find(x => x.id === id); if (d && d.detail && d.detail.act === "interest") { d.unread = false; updateHud(); openInterest(d.detail.oid); return; } if (d && d.detail && d.detail.act === "term") { d.unread = false; updateHud(); openTermModal(); return; } _dmo(id); };
+  /* ---- rescisão amigável (reserva por muito tempo) ---- */
+  function openTermModal() { const c = G.contract; if (!c) return; const comp = Math.round(ensureTerms(c).buyout * 0.5); openModal(`<div class="text-base font-black text-white">🪑 Rescisão amigável</div><div class="text-xs text-slate-200 mt-2">${esc(c.teamName)} propõe encerrar seu contrato de comum acordo, com uma compensação de <b>${formatMoney(comp)}</b>. Você ficaria livre para negociar com outros clubes.</div><div class="mt-3 space-y-2">${btn("Aceitar rescisão", "termAccept()", "bg-gradient-to-r from-hex-gold to-amber-500 text-slate-950")}${btn("Recusar e seguir no contrato", "closeModal()")}</div>`); }
+  function termAccept() { const c = G.contract; if (!c) return; G.player.money += Math.round(ensureTerms(c).buyout * 0.5); closeModal(); expireContract(); showToast("📄 Rescisão concluída. Você é Free Agent."); }
+  /* ---- tick semanal do contrato ---- */
+  function contractTick() {
+    const abs = absWeek(), pr = P(); G.interest = (G.interest || []).filter(o => o.expAbs > abs); G.offers = (G.offers || []).filter(o => !o.expAbs || o.expAbs > abs);
+    const c = G.contract; if (!c) return; ensureTerms(c);
+    if (c.splitsLeft === 1 && !c.renewal && !c.renewalDenied && pr.stage === "reg" && pr.ri >= 3) openRenewalTalk();
+    if (pr.stage !== "off" && G.interest.length < 2 && Math.random() < 0.03 + leverage() * 0.1) genInterest();
+    if (c.starter === false && (c.benchComps || 0) >= 2 && !c.termOffered && Math.random() < 0.1) { c.termOffered = true; const id = dmPush(c.teamName, "🪑 O clube propõe uma rescisão amigável.", { t: "Rescisão amigável", b: "Como você ficou no banco por muito tempo, o clube propõe encerrar o contrato.", act: "term" }); showToast("🪑 O clube propõe rescisão amigável.", 5000, () => dmOpen(id)); }
+  }
+  const _fw7 = finishWeek; finishWeek = function () { contractTick(); _fw7(); };
+  const _end4 = endSeason;
+  endSeason = function (msg) { const c = G.contract; if (c) { c.benchComps = c.starter === false ? (c.benchComps || 0) + 1 : 0; c.termOffered = false; c.renewalDenied = false; } _end4(msg); const c2 = G.contract; if (c2 && P().expiring && !c2.renewal && c2.starter !== false) c2.renewal = renewalTerms(); };
+  /* ---- aba Competitivo: contrato ---- */
+  function contractCardHtml() {
+    const c = ensureTerms(G.contract), pr = P(), key = G.year * 3 + (pr.comp || 0), t = myTeam(), lev = leverage();
+    let h = card(`${title("📄 Seu contrato")}<div class="flex items-center gap-2">${renderTeamLogo(c.teamId, c.tag, "w-9 h-9")}<div class="flex-1 text-xs font-black text-white">${esc(c.teamName)}<div class="text-[10px] font-normal text-slate-400">${c.starter === false ? "Reserva" : "Titular"} • ${c.splitsLeft} competição(ões) restante(s)${pr.expiring ? " • termina após a janela" : ""}</div></div></div>${termsHtml(Object.assign({}, c, { role: c.starter === false ? "Reserva" : "Titular", signing: c.signing || 0 }))}<div class="text-[10px] text-slate-500">Prestígio negocial: ${Math.round(lev * 100)}%</div>${btn("💬 Pedir aumento (" + Math.round(clamp(0.2 + lev * 0.7, 0.1, 0.85) * 100) + "%)", "askRaise()", c.askedKey === key ? "bg-hex-bg text-slate-500 border border-hex-border" : "bg-hex-bg text-white border border-hex-border")}`);
+    if (c.renewal) { const r = c.renewal; h += card(`${title("🗣️ Proposta de renovação")}<div class="text-[11px] ${r.ch >= 0 ? "text-emerald-300" : "text-rose-300"} font-bold">Salário ${formatMoney(c.salary)} → ${formatMoney(r.salary)}/mês (${pctTxt(r.ch)})</div>${termsHtml(r)}<div class="space-y-1.5">${btn("✍️ Aceitar renovação", "renewContract()", "bg-gradient-to-r from-hex-gold to-amber-500 text-slate-950")}<div class="grid grid-cols-2 gap-2">${btn("💬 Pedir +10% (" + Math.round(negoP(10) * 100) + "%)", "renewNegotiate(0.1)")}${btn("💬 Pedir +20% (" + Math.round(negoP(20) * 100) + "%)", "renewNegotiate(0.2)")}</div>${btn("Recusar renovação", "renewDecline()")}</div>`); }
+    else if (pr.expiring) h += card(`${title("📄 Fim de contrato")}<div class="text-[11px] text-rose-300">O clube não apresentou proposta de renovação. Aproveite a janela e veja as propostas de outros clubes.</div>`);
+    if ((G.interest || []).length) h += card(`${title("🔎 Interesse de outros clubes")}` + G.interest.map(o => `<button type="button" onclick="openInterest('${o.id}')" class="w-full flex items-center gap-2 p-2 rounded-xl border border-hex-gold/50 bg-hex-gold/5 text-left cursor-pointer">${renderTeamLogo(o.teamId, o.tag, "w-8 h-8")}<span class="flex-1 min-w-0 text-xs font-black text-white truncate">${esc(o.teamName)}<span class="block text-[10px] font-normal text-slate-400">${formatMoney(o.salary)}/mês • ${pctTxt(o.salary / c.salary - 1)}</span></span><span class="text-[10px] font-bold text-hex-gold">Ver ›</span></button>`).join(""));
+    return h;
+  }
+  const _tE4 = tabEsports;
+  tabEsports = function () {
+    let h = _tE4(); h = stripCard(h, "Fim de contrato");
+    if (!G.contract) { h = stripCard(h, "Propostas ("); return h + offersCardHtml(); }
+    return contractCardHtml() + h;
+  };
+
+  const _acc3 = acceptOffer;
+  acceptOffer = function (i) { const o = G.offers[i]; _acc3(i); if (o && G.contract && o.signing) { G.player.money += o.signing; showToast("✍️ Luvas de assinatura: +" + formatMoney(o.signing)); } };
+
+  /* ---- proteção: liga com times que mudaram de divisão no meio da temporada ---- */
+  const _ws3 = worldStep;
+  worldStep = function (lid) {
+    const L = G.world && G.world[lid], ids = new Set(LEAGUES_DB[lid].teams.map(t => t.id));
+    if (L && L.stage !== "off") {
+      const badR = (L.rounds || []).some(rd => rd.some(([a, b]) => !ids.has(a) || !ids.has(b))), po = L.po || {}, badP = (po.brSeeds || po.seed || []).some(x => !ids.has(x)) || (po.final || []).some(x => !ids.has(x));
+      if (badR || badP) { L.rounds = makeRounds(LEAGUES_DB[lid].teams); L.ri = 0; L.po = null; L.stage = "reg"; rebuildStandings(lid); }
+    }
+    return _ws3(lid);
+  };
+  const _wg = worldGame;
+  worldGame = function (lid, a, b) { if (!teamById(lid, a) || !teamById(lid, b)) return Math.random() < 0.5; return _wg(lid, a, b); };
 </script>
 </body>
 </html>
